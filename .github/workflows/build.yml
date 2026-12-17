@@ -13,7 +13,14 @@ jobs:
           unzip -o jarvis-v2.zip -d src
           D=$(dirname "$(find src -name Listen.java | head -1)")
           for f in *.java; do [ -f "$f" ] && cp -v "$f" "$D/"; done
-          if [ -f AndroidManifest.xml ]; then cp -v AndroidManifest.xml src/app/src/main/; fi
+          M=src/app/src/main/AndroidManifest.xml
+          if [ -f AndroidManifest.xml ]; then cp -v AndroidManifest.xml "$M"; fi
+          if [ -f icon.png ]; then
+            mkdir -p src/app/src/main/res/drawable-nodpi
+            cp -v icon.png src/app/src/main/res/drawable-nodpi/ic_jarvis.png
+            sed -i -E 's/ android:(icon|roundIcon)="[^"]*"//g' "$M"
+            sed -i 's|<application|<application android:icon="@drawable/ic_jarvis"|' "$M"
+          fi
           cd src && gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with: { name: jarvis-apk, path: src/app/build/outputs/apk/debug/*.apk }
