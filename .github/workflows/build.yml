@@ -21,6 +21,12 @@ jobs:
             sed -i -E 's/ android:(icon|roundIcon)="[^"]*"//g' "$M"
             sed -i 's|<application|<application android:icon="@drawable/ic_jarvis"|' "$M"
           fi
+          curl -fL -o m.zip https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip
+          unzip -q m.zip
+          mkdir -p src/app/src/main/assets
+          mv vosk-model-small-en-in-0.4 src/app/src/main/assets/model-en
+          date +%s > src/app/src/main/assets/model-en/uuid
+          printf "\ndependencies {\n  implementation 'net.java.dev.jna:jna:5.13.0@aar'\n  implementation 'com.alphacephei:vosk-android:0.3.47@aar'\n}\n" >> src/app/build.gradle
           cd src && gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with: { name: jarvis-apk, path: src/app/build/outputs/apk/debug/*.apk }
