@@ -6,31 +6,19 @@ import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.*;
-import android.speech.*;
 import android.speech.tts.*;
 import android.view.*;
 import org.json.*;
 import java.io.*;
 import java.net.*;
 import java.util.*;
+import org.vosk.*;
+import org.vosk.android.*;
 
 public class Listen extends Service {
-  SpeechRecognizer sr; TextToSpeech tts; View orb;
+  SpeechService sr; TextToSpeech tts; View orb;
   Handler h = new Handler(Looper.getMainLooper());
   long awakeUntil; boolean busy;
-  boolean muted;
-
-  // recognizer ki beep band: music aur system
-  // (notification ko nahi chhedte, warna kuch phones par ring bhi band ho jaati hai)
-  void mute(boolean on) {
-    if (!on && !muted) return;
-    muted = on;
-    AudioManager a = getSystemService(AudioManager.class);
-    for (int st : new int[]{AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM}) {
-      try { a.adjustStreamVolume(st, on ? AudioManager.ADJUST_MUTE : AudioManager.ADJUST_UNMUTE, 0); }
-      catch (Exception e) {}
-    }
-  }
 
   public IBinder onBind(Intent i) { return null; }
 
@@ -46,52 +34,44 @@ public class Listen extends Service {
       public void onDone(String id) { h.post(() -> resume()); }
       public void onError(String id) { h.post(() -> resume()); }
     });
-    sr = SpeechRecognizer.createSpeechRecognizer(this);
-    sr.setRecognitionListener(new RecognitionListener() {
-      // yahan unmute nahi karte, isi se beep bahar aa rahi thi
-      public void onResults(Bundle b) {
-        ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-        if (r != null && !r.isEmpty()) heard(r.get(0).toLowerCase()); else again();
-      }
-      public void onError(int e) { again(); }
-      public void onReadyForSpeech(Bundle b) {}
-      public void onBeginningOfSpeech() {}
-      public void onRmsChanged(float v) {}
-      public void onBufferReceived(byte[] b) {}
-      public void onEndOfSpeech() {}
-      public void onPartialResults(Bundle b) {}
-      public void onEvent(int t, Bundle b) {}
-    });
-    listen();
+    StorageService.unpack(this, "model-en", "model", model -> {
+      try {
+        sr = new SpeechService(new Recognizer(model, 16000f), 16000f);
+        sr.startListening(new RecognitionListener() {
+          public void onPartialResult(String j) {}
+          public void onResult(String j) {
+            if (busy) return;
+            try {
+              String t = new JSONObject(j).optString("text").trim();
+              if (!t.isEmpty()) heard(t.toLowerCase());
+            } catch (Exception e) {}
+          }
+          public void onFinalResult(String j) {}
+          public void onError(Exception e) { say("Mic error"); }
+          public void onTimeout() {}
+        });
+      } catch (IOException e) { say("Mic start nahi hua"); }
+    }, e -> say("Voice model load nahi hua"));
   }
 
-  void listen() {
-    if (busy) return;
-    // gaana ya video chal raha ho to unmute karke ruk jao
-    if (getSystemService(AudioManager.class).isMusicActive()) { mute(false); h.postDelayed(this::listen, 3000); return; }
-    mute(true);
-    sr.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-      .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-      .putExtra(RecognizerIntent.EXTRA_LANGUAGE, getSharedPreferences("j", 0).getBoolean("hi", false) ? "hi-IN" : "en-IN"));
-  }
-  void again() { h.removeCallbacksAndMessages(null); h.postDelayed(this::listen, 700); }
-  void resume() { busy = false; hide(); again(); }
+  // mic lagataar chalta hai, isliye beep nahi hoti; bolte waqt bas pause
+  void pause(boolean on) { if (sr != null) sr.setPause(on); }
+  void resume() { busy = false; hide(); h.postDelayed(() -> { if (!busy) pause(false); }, 300); }
 
   void heard(String s) {
     String w = s.contains("jarvis") ? "jarvis" : s.contains("जार्विस") ? "जार्विस" : null;
-    if (w == null && System.currentTimeMillis() > awakeUntil) { again(); return; }
+    if (w == null && System.currentTimeMillis() > awakeUntil) return;
     String c = w == null ? s : s.substring(s.indexOf(w) + w.length()).trim();
     show();
     if (c.isEmpty()) { awakeUntil = System.currentTimeMillis() + 10000; say("Yes sir"); return; }
     awakeUntil = 0;
-    mute(false);
     run(c);
   }
 
   void run(String c) {
     AudioManager a = getSystemService(AudioManager.class);
     if (c.startsWith("laptop ")) { busy = true; new Thread(() -> reply(laptop(c.substring(7)))).start(); }
-    else if (Extra.handle(this, c)) { if (!busy) { hide(); again(); } }
+    else if (Extra.handle(this, c)) { if (!busy) hide(); }
     else if (c.contains("volume up") || c.contains("आवाज़ बढ़") || c.contains("आवाज बढ़")) { a.adjustStreamVolume(3, 1, 1); say("Volume up"); }
     else if (c.contains("volume down") || c.contains("आवाज़ कम") || c.contains("आवाज कम")) { a.adjustStreamVolume(3, -1, 1); say("Volume down"); }
     else if (c.contains("time") || c.contains("टाइम")) say(new java.text.SimpleDateFormat("h:mm a", Locale.US).format(new Date()));
@@ -143,8 +123,7 @@ public class Listen extends Service {
   void say(String t) {
     busy = true;
     h.removeCallbacksAndMessages(null);
-    sr.cancel();
-    mute(false);
+    pause(true);
     show();
     tts.setLanguage(new Locale(t.matches("(?s).*[\\u0900-\\u097F].*") ? "hi" : "en", "IN"));
     if (tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "j") != TextToSpeech.SUCCESS) resume();
@@ -164,5 +143,6 @@ public class Listen extends Service {
     getSystemService(WindowManager.class).removeView(v);
   }
 
-  public void onDestroy() { h.removeCallbacksAndMessages(null); mute(false); hide(); sr.destroy(); tts.shutdown(); }
-}
+  public void onDestroy() { h.removeCallbacksAndMessages(null); hide(); if (sr != null) { sr.stop(); sr.shutdown(); } tts.shutdown(); }
+                                                                              }
+    
