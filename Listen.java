@@ -18,6 +18,20 @@ public class Listen extends Service {
   SpeechRecognizer sr; TextToSpeech tts; View orb;
   Handler h = new Handler(Looper.getMainLooper());
   long awakeUntil; boolean busy;
+  Handler m = new Handler(Looper.getMainLooper());
+  boolean muted;
+
+  // recognizer ki beep band: music, system, notification
+  void mute(boolean on) {
+    m.removeCallbacksAndMessages(null);
+    if (on == muted) return;
+    muted = on;
+    AudioManager a = getSystemService(AudioManager.class);
+    for (int st : new int[]{AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION}) {
+      try { a.adjustStreamVolume(st, on ? AudioManager.ADJUST_MUTE : AudioManager.ADJUST_UNMUTE, 0); }
+      catch (Exception e) {}
+    }
+  }
 
   public IBinder onBind(Intent i) { return null; }
 
@@ -36,10 +50,11 @@ public class Listen extends Service {
     sr = SpeechRecognizer.createSpeechRecognizer(this);
     sr.setRecognitionListener(new RecognitionListener() {
       public void onResults(Bundle b) {
+        mute(false);
         ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
         if (r != null && !r.isEmpty()) heard(r.get(0).toLowerCase()); else again();
       }
-      public void onError(int e) { again(); }
+      public void onError(int e) { m.postDelayed(() -> mute(false), 500); again(); }
       public void onReadyForSpeech(Bundle b) {}
       public void onBeginningOfSpeech() {}
       public void onRmsChanged(float v) {}
@@ -53,6 +68,9 @@ public class Listen extends Service {
 
   void listen() {
     if (busy) return;
+    // gaana ya video chal raha ho to ruk jao, warna uski aawaz bhi band ho jayegi
+    if (!muted && getSystemService(AudioManager.class).isMusicActive()) { h.postDelayed(this::listen, 3000); return; }
+    mute(true);
     sr.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       .putExtra(RecognizerIntent.EXTRA_LANGUAGE, getSharedPreferences("j", 0).getBoolean("hi", false) ? "hi-IN" : "en-IN"));
@@ -126,6 +144,7 @@ public class Listen extends Service {
     busy = true;
     h.removeCallbacksAndMessages(null);
     sr.cancel();
+    mute(false);
     show();
     tts.setLanguage(new Locale(t.matches("(?s).*[\\u0900-\\u097F].*") ? "hi" : "en", "IN"));
     if (tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "j") != TextToSpeech.SUCCESS) resume();
@@ -145,5 +164,5 @@ public class Listen extends Service {
     getSystemService(WindowManager.class).removeView(v);
   }
 
-  public void onDestroy() { h.removeCallbacksAndMessages(null); hide(); sr.destroy(); tts.shutdown(); }
-}
+  public void onDestroy() { h.removeCallbacksAndMessages(null); mute(false); hide(); sr.destroy(); tts.shutdown(); }
+      }
